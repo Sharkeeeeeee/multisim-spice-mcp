@@ -41,14 +41,15 @@ def render(plot: Plot, probes: list[str] | None = None, title: str | None = None
             line = ax_mag.semilogx(xs, db, label=meas._short(v.name))[0]
             ax_ph.semilogx(xs, ph, color=line.get_color())
             low, high = meas._band_edges(xs, db)
-            for edge in (low, high):
+            for edge, side in ((low, "left"), (high, "right")):
                 if edge is not None:
                     ax_mag.axvline(edge, color=line.get_color(), linestyle=":", linewidth=1)
                     ax_mag.annotate(
                         f"-3 dB\n{meas.format_si(edge, 'Hz')}",
                         (edge, max(db) - meas.HALF_POWER_DB),
                         textcoords="offset points",
-                        xytext=(4, -24),
+                        xytext=(-6 if side == "left" else 6, -28),
+                        ha="right" if side == "left" else "left",
                         fontsize=8,
                         color=line.get_color(),
                     )

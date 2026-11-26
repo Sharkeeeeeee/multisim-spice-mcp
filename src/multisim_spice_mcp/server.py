@@ -50,6 +50,7 @@ mcp = _Server("multisim-spice", instructions=INSTRUCTIONS)
 _MAX_RESULTS = 32
 _results: OrderedDict[str, tuple[Plot, str, str]] = OrderedDict()
 _counter = 0
+_probes: dict[str, list[str] | None] = {}
 _com: ms.MultisimCOM | None = None
 
 
@@ -251,6 +252,7 @@ def simulate(
     result, issues = _run(netlist, analysis, workdir, check)
     summary = meas.summarize(result.plot, probes, max_points=max(2, min(max_points, 500)))
     rid = _store(result.plot, result.analysis, netlist)
+    _probes[rid] = probes
     out: dict[str, Any] = {"result_id": rid, "analysis_card": "." + result.analysis, **summary}
     notes = [i for i in issues if i["severity"] != "info"]
     if notes:
@@ -479,6 +481,7 @@ def plot(
 
     data = _get(result_id)
     title = title or nl.parse(_results[result_id][2]).title or None
+    probes = probes or _probes.get(result_id)
     png = plotting.render(data, probes, title, "png")
     out: list[Any] = []
     if path:
