@@ -49,14 +49,11 @@ jobs:
       - name: Install ngspice (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        continue-on-error: true
         run: |
-          $url = "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/44.2/ngspice-44.2_64.7z/download"
-          Invoke-WebRequest -Uri $url -OutFile ngspice.7z -UserAgent "Wget" -MaximumRedirection 10
+          curl.exe -fsSL -o ngspice.7z "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47_64.7z"
           7z x ngspice.7z -oC:\ -y | Out-Null
-          if (Test-Path C:\Spice64\bin\ngspice_con.exe) {
-            "NGSPICE_PATH=C:\Spice64\bin\ngspice_con.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
-          }
+          if (-not (Test-Path C:\Spice64\bin\ngspice_con.exe)) { Get-ChildItem C:\Spice64 -Recurse | Select-Object -First 20; throw "ngspice_con.exe not found" }
+          "NGSPICE_PATH=C:\Spice64\bin\ngspice_con.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Install package
         run: |
