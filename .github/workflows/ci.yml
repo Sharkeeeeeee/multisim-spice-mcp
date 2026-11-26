@@ -63,3 +63,16 @@ jobs:
         run: python -c "from multisim_spice_mcp.server import backend_status; import json; print(json.dumps(backend_status(), indent=2))"
       - name: Test
         run: pytest -v
+
+  # One stable check to require in branch protection, instead of every matrix job.
+  ci-ok:
+    name: CI OK
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        run: |
+          echo "lint: ${{ needs.lint.result }}  test: ${{ needs.test.result }}"
+          test "${{ needs.lint.result }}" = "success"
+          test "${{ needs.test.result }}" = "success"
