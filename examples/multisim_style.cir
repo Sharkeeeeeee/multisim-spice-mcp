@@ -1,0 +1,6 @@
+Values typed the way Multisim shows them
+V1 in GND 5V
+R1 in out 1MΩ
+R2 out GND 470kΩ
+C1 out GND 10µF
+.end

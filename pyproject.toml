@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "multisim-spice-mcp"
+dynamic = ["version"]
+description = "MCP server that lets AI assistants design, simulate and measure circuits with ngspice, and move them in and out of NI Multisim."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Sharkeeeeeee" }]
+keywords = ["mcp", "model-context-protocol", "multisim", "ngspice", "spice", "circuit", "simulation", "electronics", "eda"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Education",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+dependencies = ["mcp>=1.10"]
+
+[project.optional-dependencies]
+windows = ["pywin32>=306; sys_platform == 'win32'"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6"]
+
+[project.scripts]
+multisim-spice-mcp = "multisim_spice_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/Sharkeeeeeee/multisim-spice-mcp"
+Issues = "https://github.com/Sharkeeeeeee/multisim-spice-mcp/issues"
+
+[tool.hatch.version]
+path = "src/multisim_spice_mcp/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/multisim_spice_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["ngspice: needs the ngspice executable"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]

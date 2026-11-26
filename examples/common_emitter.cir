@@ -1,0 +1,15 @@
+BJT common-emitter amplifier
+VCC vcc 0 DC 12
+Vs sig 0 DC 0 AC 1 SIN(0 10m 1k)
+Cin sig b 10u
+R1 vcc b 47k
+R2 b 0 10k
+RC vcc c 4.7k
+RE e 0 1k
+CE e 0 100u
+Cout c out 10u
+RL out 0 10k
+Q1 c b e QNPN
+.model QNPN NPN(Is=6.734f Bf=416.4 Vaf=74.03 Cjc=3.638p Cje=4.493p Tf=301.2p Rb=10)
+.ac dec 20 10 10meg
+.end
