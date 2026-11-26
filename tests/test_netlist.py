@@ -151,3 +151,9 @@ def test_build_rejects_unknown_type():
 
     with pytest.raises(ValueError):
         nl.build("t", [{"type": "flux_capacitor", "nodes": ["a", "0"]}])
+
+
+def test_non_ascii_title_is_kept():
+    net = nl.parse("分壓電路\nV1 in 0 10\nR1 in out 1k\nR2 out 0 1k\n")
+    assert net.title == "分壓電路"
+    assert net.to_text().startswith("分壓電路\n")

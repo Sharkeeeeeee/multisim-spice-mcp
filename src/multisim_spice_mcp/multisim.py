@@ -27,6 +27,8 @@ from .netlist import GROUND_NAMES, Netlist, parse
 from .units import ValueError_, format_value, parse_value
 
 _VALUE_KINDS = frozenset({"r", "c", "l"})
+_NUMBER_TOKEN = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$", re.I)
+_UNIT_TOKEN = re.compile(r"^((meg|[tgkmunpfµμ])(Ω|ohms?|f|h)?|Ω|ohms?)$", re.I)
 
 
 def _normalise_value_token(tok: str) -> str:
@@ -49,8 +51,25 @@ def _normalise_value_token(tok: str) -> str:
 
 def from_multisim(text: str) -> dict[str, Any]:
     """Clean a Multisim-style netlist so that ngspice reads it the same way."""
-    net = parse(text)
     changes: list[str] = []
+    # "1 MΩ" / "4.7 kΩ" / "10 µF": Multisim allows a space before the unit, SPICE then
+    # reads only the number. Join them on R/C/L lines before parsing.
+    fixed_lines = []
+    for line in text.splitlines():
+        toks = line.split()
+        # R/C/L name n1 n2 value [unit]: only the token right after the value can be a unit.
+        if (
+            len(toks) >= 5
+            and re.match(r"^[rcl]", toks[0], re.I)
+            and _NUMBER_TOKEN.match(toks[3])
+            and _UNIT_TOKEN.match(toks[4])
+        ):
+            joined = toks[:3] + [toks[3] + toks[4]] + toks[5:]
+            new = " ".join(joined)
+            changes.append(f"joined value and unit: {line.strip()!r} -> {new!r}")
+            line = new
+        fixed_lines.append(line)
+    net = parse("\n".join(fixed_lines))
     for el in net.elements:
         new_nodes = []
         for n in el.nodes:

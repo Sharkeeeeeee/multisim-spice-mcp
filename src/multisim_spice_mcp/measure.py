@@ -140,9 +140,14 @@ def _thin(n: int, max_points: int) -> list[int]:
 # ----------------------------------------------------------------------
 
 
+def is_single_point(plot: Plot) -> bool:
+    """Operating point, transfer function and integrated noise have one value per signal."""
+    return plot.plotname.lower().startswith(("operating", "transfer function", "integrated noise"))
+
+
 def select(plot: Plot, probes: list[str] | None) -> list[Vector]:
     """Vectors to report: the requested probes, or every signal."""
-    signals = plot.vectors if plot.plotname.lower().startswith("operating") else plot.vectors[1:]
+    signals = plot.vectors if is_single_point(plot) else plot.vectors[1:]
     if not probes:
         return signals
     out = []
@@ -170,6 +175,16 @@ def summarize(plot: Plot, probes: list[str] | None = None, max_points: int = 40)
                 **{k: format_si(v, "A") for k, v in amps.items()},
             },
         }
+
+    if name.startswith(("transfer function", "integrated noise")):
+        values = {
+            _short(v.name): (abs(v.values[0]) if isinstance(v.values[0], complex) else v.values[0])
+            for v in plot.vectors
+        }
+        out: dict[str, Any] = {"analysis": "tf" if name.startswith("transfer") else "noise", "values": values}
+        if name.startswith("integrated"):
+            out["note"] = "onoise_total / inoise_total are the RMS output / input-referred noise over the swept band"
+        return out
 
     scale = plot.scale
     xs = [float(abs(x)) if isinstance(x, complex) else float(x) for x in scale.values]
@@ -275,8 +290,19 @@ def measure(
     if vec is None:
         known = ", ".join(_short(v.name) for v in plot.vectors[1:])
         raise KeyError(f"no signal {signal!r}; available: {known}")
-    if plot.plotname.lower().startswith("operating"):
-        return {"signal": _short(vec.name), "value": vec.values[0], "note": "operating point has a single value"}
+    if is_single_point(plot):
+        v0 = vec.values[0]
+        v0 = abs(v0) if isinstance(v0, complex) else v0
+        return _readable(
+            {
+                "signal": _short(vec.name),
+                "measurement": "value",
+                "value": v0,
+                "unit": _unit(vec),
+                "note": "this analysis has a single value per signal",
+            },
+            "",
+        )
     xs_all = [abs(x) if isinstance(x, complex) else float(x) for x in plot.scale.values]
     ys_raw = list(vec.values)
     lo = parse_value(start) if start is not None else -math.inf

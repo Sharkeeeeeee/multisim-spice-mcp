@@ -16,6 +16,8 @@ You:   Design an RC low-pass with a 1 kHz cut-off, check it, and give me somethi
 AI:    get_template("rc_lowpass", {r: "1.6k", c: "100n"})
        simulate(..., {"type": "ac"})            -> -3 dB at 995 Hz, phase -45° there
        sweep_parameter(C1 = 68n, 100n, 150n)    -> 1.46 kHz / 995 Hz / 663 Hz
+       monte_carlo(R ±5 %, C ±10 %)             -> 995 Hz ± 38 Hz (1σ), 99 % inside 900 Hz–1.1 kHz
+       plot(...)                                -> Bode plot image with the -3 dB point marked
        to_multisim(...)                         -> Arbitrary SPICE Block text + .cir file
 ```
 
@@ -25,7 +27,9 @@ Most Multisim MCP servers drive the Multisim GUI, so they only work on Windows w
 - **Measure like a lab bench:** RMS, peak-to-peak, rise/fall time, overshoot, settling time, frequency, -3 dB bandwidth, gain/phase at a frequency, unity-gain frequency, phase margin.
 - **Catch mistakes before simulating:** missing ground, floating nodes, nodes with no DC path, missing `.model`/`.subckt`, duplicate names, parallel voltage sources, and the classic "first line is the title" trap.
 - **13 lab-ready templates** with textbook hand calculations to compare against: divider, RC/RLC filters, op-amp amplifiers, rectifiers, Zener regulator, LED driver, BJT common-emitter, relaxation oscillator.
-- **Parameter sweeps:** "what happens to the bandwidth if C1 is 10n, 100n, 1µ?" in one call.
+- **Parameter sweeps:** "what happens to the bandwidth if C1 is 10n, 100n, 1µ?" in one call, for a component or a `.param`.
+- **Tolerance (Monte Carlo) analysis:** vary every resistor ±5 % and capacitor ±10 % and get the mean, spread, percentiles and yield against a spec.
+- **Pictures, not just numbers:** waveform plots and Bode plots with the -3 dB points marked, returned as images the assistant can show you.
 - **Multisim in and out:** values like `4.7kΩ`, `10µF` and `1MΩ` are converted correctly (SPICE reads `1M` as one *milli*ohm), `GND` becomes node 0, and netlists are prepared for Multisim's Arbitrary SPICE Block.
 - **Safe by default:** `.control` blocks in netlists are dropped, because they can run shell commands.
 
@@ -76,7 +80,9 @@ Most Multisim MCP servers drive the Multisim GUI, so they only work on Windows w
    }
    ```
 
-   Or with pip: `pip install git+https://github.com/Sharkeeeeeee/multisim-spice-mcp`, then use `multisim-spice-mcp` as the command. On Windows, add the `windows` extra for the Multisim tools: `pip install "multisim-spice-mcp[windows] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`.
+   For plots, add the `plot` extra: `uvx --from "multisim-spice-mcp[plot] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp" multisim-spice-mcp`.
+
+   Or with pip: `pip install "multisim-spice-mcp[plot] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`, then use `multisim-spice-mcp` as the command. On Windows, add the `windows` extra for the Multisim tools: `pip install "multisim-spice-mcp[windows] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`.
 
 3. Ask your assistant to run `backend_status` to check that ngspice was found.
 
@@ -89,9 +95,11 @@ Most Multisim MCP servers drive the Multisim GUI, so they only work on Windows w
 | `validate_netlist` | Finds the mistakes that make SPICE fail, with a plain-language fix for each. |
 | `parse_netlist` | Elements, nodes, models and analyses as JSON. |
 | `build_netlist` | Netlist from a JSON list of components (names are numbered for you). |
-| `simulate` | Runs `op`, `dc`, `ac` or `tran` and returns a compact summary plus a `result_id`. |
+| `simulate` | Runs `op`, `dc`, `ac`, `tran`, `tf` (gain and input/output resistance) or `noise`, and returns a compact summary plus a `result_id`. |
 | `measure` | Exact measurements on a stored result (see below). |
-| `sweep_parameter` | Re-simulates over a list of values for one component and measures each run. |
+| `sweep_parameter` | Re-simulates over a list of values for one component or `.param` and measures each run. |
+| `monte_carlo` | Component-tolerance analysis: mean, standard deviation, min/max, 5th/95th percentiles, yield against a spec and the worst cases. |
+| `plot` | Waveform (tran/dc) or Bode plot (ac) as a PNG image, optionally saved as PNG/SVG. Needs the `plot` extra. |
 | `export_csv` | Full-resolution data as CSV, returned or written to a file. |
 | `to_multisim` | Text for Multisim's Arbitrary SPICE Block, a complete `.cir` file and the steps. |
 | `from_multisim` | Cleans Multisim-style netlists (`kΩ`, `µF`, `MΩ`, `GND`) for SPICE. |
@@ -108,7 +116,11 @@ Most Multisim MCP servers drive the Multisim GUI, so they only work on Windows w
 {"type": "ac",   "sweep": "dec", "points": 20, "fstart": 10, "fstop": "1meg"}
 {"type": "tran", "stop": "5m", "step": "1u"}
 ".tran 1u 5m"
+".tf v(out) V1"                      (small-signal gain, input and output resistance)
+".noise v(out) V1 dec 10 10 100k"   (integrated output and input-referred noise)
 ```
+
+Before running, `simulate` also checks the analysis itself: a DC sweep of a source that does not exist, or an AC analysis with no `AC` source, is reported instead of returning meaningless zeros.
 
 ## Templates
 

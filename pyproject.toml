@@ -24,7 +24,8 @@ dependencies = ["mcp>=1.10"]
 
 [project.optional-dependencies]
 windows = ["pywin32>=306; sys_platform == 'win32'"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6"]
+plot = ["matplotlib>=3.5"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6", "matplotlib>=3.5"]
 
 [project.scripts]
 multisim-spice-mcp = "multisim_spice_mcp.server:main"

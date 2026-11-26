@@ -120,3 +120,13 @@ def test_com_status_off_windows():
     if os.name == "nt":
         pytest.skip("Windows reports the real status")
     assert ms.com_status()["available"] is False
+
+
+def test_from_multisim_joins_spaced_units_only_in_value_position():
+    out = ms.from_multisim("t\nV1 a 0 1\nR1 a m 1 MΩ\nC1 m 0 10 µF\nR2 a k 2.2 k\nR3 k 0 1k\n")
+    net = nl.parse(out["netlist"])
+    assert net.element("R1").nodes == ["a", "m"]  # node "m" is not a unit
+    assert parse_value(net.element("R1").value) == pytest.approx(1e6)
+    assert parse_value(net.element("C1").value) == pytest.approx(10e-6)
+    assert parse_value(net.element("R2").value) == pytest.approx(2.2e3)
+    assert any("joined" in c for c in out["changes"])

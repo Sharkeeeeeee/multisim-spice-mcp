@@ -15,6 +15,8 @@
 AI：  get_template("rc_lowpass", {r: "1.6k", c: "100n"})
       simulate(..., {"type": "ac"})            -> -3 dB 在 995 Hz，該點相位 -45°
       sweep_parameter(C1 = 68n, 100n, 150n)    -> 1.46 kHz / 995 Hz / 663 Hz
+      monte_carlo(R ±5 %, C ±10 %)             -> 995 Hz ± 38 Hz (1σ)，99 % 落在 900 Hz–1.1 kHz
+      plot(...)                                -> 標出 -3 dB 點的波德圖圖片
       to_multisim(...)                         -> Arbitrary SPICE Block 文字 + .cir 檔
 ```
 
@@ -24,7 +26,9 @@ AI：  get_template("rc_lowpass", {r: "1.6k", c: "100n"})
 - **像實驗室儀器一樣量測：** RMS、峰對峰值、上升/下降時間、過衝、安定時間、頻率、-3 dB 頻寬、指定頻率的增益/相位、單位增益頻率、相位邊限。
 - **模擬前先抓錯：** 沒接地、浮接節點、節點沒有直流路徑到地、缺 `.model`/`.subckt`、元件名稱重複、電壓源並聯，還有「第一行一定是標題」這個經典陷阱。
 - **13 個實驗課常見電路範本**，附課本公式手算結果可以對照：分壓器、RC/RLC 濾波器、運算放大器、整流器、稽納穩壓、LED 驅動、BJT 共射極放大器、弛張振盪器。
-- **參數掃描：** 「C1 換成 10n、100n、1µ 時頻寬會怎樣？」一次呼叫就有答案。
+- **參數掃描：** 「C1 換成 10n、100n、1µ 時頻寬會怎樣？」一次呼叫就有答案，元件或 `.param` 都可以掃。
+- **公差分析（蒙地卡羅）：** 電阻 ±5 %、電容 ±10 % 隨機變動，算出平均、標準差、百分位數，以及符合規格的良率。
+- **直接看圖：** 波形圖、波德圖（標出 -3 dB 點），以圖片回傳給 AI 直接顯示。
 - **Multisim 雙向互通：** 正確轉換 `4.7kΩ`、`10µF`、`1MΩ` 這類寫法（SPICE 會把 `1M` 當成 1 *毫*歐姆），`GND` 轉成節點 0，並產生可貼進 Multisim「Arbitrary SPICE Block」的網表。
 - **預設安全：** 網表中的 `.control` 區塊會被移除，因為它可以執行 shell 指令。
 
@@ -75,7 +79,9 @@ AI：  get_template("rc_lowpass", {r: "1.6k", c: "100n"})
    }
    ```
 
-   也可以用 pip：`pip install git+https://github.com/Sharkeeeeeee/multisim-spice-mcp`，指令填 `multisim-spice-mcp`。Windows 上要用 Multisim 工具的話加上 `windows` extra：`pip install "multisim-spice-mcp[windows] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`。
+   要畫圖的話加上 `plot` extra：`uvx --from "multisim-spice-mcp[plot] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp" multisim-spice-mcp`。
+
+   也可以用 pip：`pip install "multisim-spice-mcp[plot] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`，指令填 `multisim-spice-mcp`。Windows 上要用 Multisim 工具的話加上 `windows` extra：`pip install "multisim-spice-mcp[windows] @ git+https://github.com/Sharkeeeeeee/multisim-spice-mcp"`。
 
 3. 請 AI 執行 `backend_status`，確認有找到 ngspice。
 
@@ -88,9 +94,11 @@ AI：  get_template("rc_lowpass", {r: "1.6k", c: "100n"})
 | `validate_netlist` | 找出會讓 SPICE 失敗的錯誤，每一項都附白話修正建議。 |
 | `parse_netlist` | 把元件、節點、模型、分析指令轉成 JSON。 |
 | `build_netlist` | 從 JSON 元件清單產生網表（元件編號自動處理）。 |
-| `simulate` | 執行 `op`、`dc`、`ac` 或 `tran`，回傳精簡摘要和 `result_id`。 |
+| `simulate` | 執行 `op`、`dc`、`ac`、`tran`、`tf`（增益與輸入/輸出阻抗）或 `noise`，回傳精簡摘要和 `result_id`。 |
 | `measure` | 對模擬結果做精確量測（見下方）。 |
-| `sweep_parameter` | 對單一元件的多個數值重複模擬，並逐一量測。 |
+| `sweep_parameter` | 對單一元件或 `.param` 的多個數值重複模擬，並逐一量測。 |
+| `monte_carlo` | 元件公差分析：平均、標準差、最小/最大、5%/95% 百分位、對規格的良率，以及最差的幾組情況。 |
+| `plot` | 把結果畫成波形圖（tran/dc）或波德圖（ac）並以 PNG 回傳，也可存成 PNG/SVG。需要 `plot` extra。 |
 | `export_csv` | 匯出完整解析度的 CSV，可直接回傳或寫入檔案。 |
 | `to_multisim` | 產生 Multisim Arbitrary SPICE Block 用的文字、完整 `.cir` 檔與操作步驟。 |
 | `from_multisim` | 把 Multisim 風格的網表（`kΩ`、`µF`、`MΩ`、`GND`）轉成乾淨的 SPICE。 |
@@ -107,7 +115,11 @@ AI：  get_template("rc_lowpass", {r: "1.6k", c: "100n"})
 {"type": "ac",   "sweep": "dec", "points": 20, "fstart": 10, "fstop": "1meg"}
 {"type": "tran", "stop": "5m", "step": "1u"}
 ".tran 1u 5m"
+".tf v(out) V1"                      （小訊號增益、輸入與輸出阻抗）
+".noise v(out) V1 dec 10 10 100k"   （輸出與等效輸入雜訊總量）
 ```
+
+執行前 `simulate` 也會檢查分析設定本身：DC 掃描的電源不存在、或 AC 分析卻沒有任何電源設定 `AC`，都會直接回報，而不是回傳一堆沒有意義的 0。
 
 ## 電路範本
 

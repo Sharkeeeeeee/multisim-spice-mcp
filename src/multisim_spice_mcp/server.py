@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import io
+import math
 import os
+import random
+import re
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
@@ -14,12 +18,14 @@ from . import measure as meas
 from . import multisim as ms
 from . import netlist as nl
 from .rawfile import Plot
-from .units import format_value
+from .units import format_value, parse_value
 
 try:  # mcp >= 2
+    from mcp.server.mcpserver import Image
     from mcp.server.mcpserver import MCPServer as _Server
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
+    from mcp.server.fastmcp import Image  # type: ignore[no-redef]
 
 INSTRUCTIONS = """\
 Simulate analog circuits with ngspice and move them in and out of NI Multisim.
@@ -160,11 +166,45 @@ def build_netlist(
 AnalysisSpec = dict[str, Any] | str
 
 
+def _sim_error(exc: ngspice.SimulationError) -> RuntimeError:
+    parts = [str(exc)]
+    if exc.hints:
+        parts.append("Hints: " + " ".join(exc.hints))
+    if exc.log:
+        parts.append("ngspice log (tail):\n" + exc.log)
+    return RuntimeError("\n".join(parts))
+
+
+def _analysis_issues(net: nl.Netlist, analysis: AnalysisSpec) -> list[dict[str, Any]]:
+    """Catch analysis settings that would make ngspice silently do nothing useful."""
+    card = ngspice.analysis_card(analysis).split()
+    kind = card[0].lower()
+    out: list[dict[str, Any]] = []
+    if kind == "dc":
+        for src in card[1::4]:
+            if net.element(src) is None:
+                out.append({"severity": "error", "message": f"dc sweep source {src!r} is not in the netlist"})
+    if kind in ("ac", "noise"):
+        has_ac = any(
+            el.kind in ("v", "i") and any(t.lower() == "ac" or t.lower().startswith("ac=") for t in el.rest)
+            for el in net.elements
+        )
+        if not has_ac:
+            out.append(
+                {
+                    "severity": "error",
+                    "message": "no source has an AC magnitude, so every AC result would be 0. "
+                    "Add 'AC 1' to the input source, e.g. 'V1 in 0 DC 0 AC 1'.",
+                }
+            )
+    return out
+
+
 def _run(
-    netlist: str, analysis: AnalysisSpec, workdir: str | None, check: bool
+    netlist: str | nl.Netlist, analysis: AnalysisSpec, workdir: str | None, check: bool
 ) -> tuple[ngspice.RunResult, list[dict[str, Any]]]:
-    net = nl.parse(netlist)
-    issues = _issues(net)
+    net = netlist if isinstance(netlist, nl.Netlist) else nl.parse(netlist)
+    issues = _issues(net) + _analysis_issues(net, analysis)
     errors = [i for i in issues if i["severity"] == "error"]
     if check and errors:
         raise ValueError(
@@ -173,13 +213,18 @@ def _run(
     try:
         result = ngspice.run(net, analysis, workdir=workdir)
     except ngspice.SimulationError as exc:
-        parts = [str(exc)]
-        if exc.hints:
-            parts.append("Hints: " + " ".join(exc.hints))
-        if exc.log:
-            parts.append("ngspice log (tail):\n" + exc.log)
-        raise RuntimeError("\n".join(parts)) from exc
+        raise _sim_error(exc) from exc
     return result, issues
+
+
+def _measure_result(plot: Plot, signal: str, measurement: str, at: Any = None, level: Any = None) -> dict[str, Any]:
+    if meas.is_single_point(plot):
+        return meas.measure(plot, signal, "max")  # single-point plots return their value
+    if measurement == "value":
+        raise ValueError(
+            "measurement 'value' only applies to op/tf/noise; pick one such as max, rms, value_at or bandwidth_3db"
+        )
+    return meas.measure(plot, signal, measurement, at=at, level=level)
 
 
 @mcp.tool()
@@ -250,6 +295,24 @@ def measure(
     )
 
 
+def _value_index(el: nl.Element) -> int:
+    """Index in ``el.rest`` of the token holding the element's value."""
+    for i, tok in enumerate(el.rest):
+        if "=" in tok or tok.upper() == "DC":
+            continue
+        return i
+    raise ValueError(f"{el.name} has no value to change")
+
+
+def _set_param(net: nl.Netlist, name: str, value: str) -> bool:
+    pat = re.compile(rf"(?i)(\b{re.escape(name)}\s*=\s*)(\{{[^}}]*\}}|'[^']*'|\S+)")
+    for i, line in enumerate(net.directives):
+        if line.lower().startswith(".param") and pat.search(line):
+            net.directives[i] = pat.sub(lambda m: m.group(1) + value, line, count=1)
+            return True
+    return False
+
+
 @mcp.tool()
 def sweep_parameter(
     netlist: str,
@@ -257,40 +320,177 @@ def sweep_parameter(
     values: list[str | float],
     analysis: AnalysisSpec,
     signal: str,
-    measurement: str,
+    measurement: str = "value",
     at: str | float | None = None,
     level: str | float | None = None,
 ) -> dict[str, Any]:
-    """Re-run a simulation for each value of one component and measure a signal each time.
+    """Re-run a simulation for each value of one component or .param and measure a signal each time.
 
+    element: an R, C, L or source name ("C1", "V1"), or a .param name ("rload").
     Example: element="C1", values=["10n","100n","1u"], analysis={"type":"ac",...},
-    signal="out", measurement="bandwidth_3db". element must be an R, C, L or a
-    source whose value is its first token (e.g. "V1 in 0 5"). For op analysis use
-    measurement="value".
+    signal="out", measurement="bandwidth_3db". For op analysis use measurement="value".
+    Up to 50 values.
     """
     base = nl.parse(netlist)
     target = base.element(element)
-    if target is None:
-        raise ValueError(f"no element {element!r} in the netlist")
-    if not target.rest:
-        raise ValueError(f"{element} has no value to change")
-    idx = next((i for i, t in enumerate(target.rest) if "=" not in t and t.upper() not in ("DC",)), 0)
+    is_param = target is None
+    if is_param:
+        if not _set_param(copy.deepcopy(base), element, "0"):
+            raise ValueError(f"no element or .param named {element!r} in the netlist")
+    elif target.kind not in ("r", "c", "l", "v", "i"):
+        raise ValueError(
+            f"{target.name} is a {nl.ELEMENT_NAMES.get(target.kind, target.kind)}; "
+            "sweep R, C, L, V or I values, or put the value in a .param"
+        )
     rows = []
     for value in values[:50]:
-        target.rest[idx] = str(value)
+        net = copy.deepcopy(base)
+        if is_param:
+            _set_param(net, element, str(value))
+        else:
+            el = net.element(element)
+            el.rest[_value_index(el)] = str(value)
         try:
-            result = ngspice.run(base, analysis)
-            if measurement == "value" or result.plot.plotname.lower().startswith("operating"):
-                vec = result.plot.get(signal)
-                if vec is None:
-                    raise KeyError(f"no signal {signal!r}")
-                m = {"value": vec.values[0]}
-            else:
-                m = meas.measure(result.plot, signal, measurement, at=at, level=level)
+            result, _ = _run(net, analysis, None, check=False)
+            m = _measure_result(result.plot, signal, measurement, at, level)
             rows.append({"value": str(value), "result": m.get("value"), "readable": m.get("readable")})
         except Exception as exc:  # keep the sweep going
             rows.append({"value": str(value), "error": str(exc).splitlines()[0]})
-    return {"element": target.name, "signal": signal, "measurement": measurement, "rows": rows}
+    return {"element": element if is_param else target.name, "signal": signal, "measurement": measurement, "rows": rows}
+
+
+@mcp.tool()
+def monte_carlo(
+    netlist: str,
+    analysis: AnalysisSpec,
+    signal: str,
+    measurement: str = "value",
+    tolerances: dict[str, float] | None = None,
+    runs: int = 50,
+    distribution: Literal["uniform", "gaussian"] = "gaussian",
+    spec_min: float | None = None,
+    spec_max: float | None = None,
+    at: str | float | None = None,
+    level: str | float | None = None,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """Component-tolerance (Monte Carlo) analysis: how much does a result spread with real parts?
+
+    tolerances maps an element name or a type letter to a fractional tolerance, e.g.
+    {"R": 0.05, "C": 0.1, "R1": 0.01}; names win over letters. Default: R 5 %, C 10 %, L 10 %.
+    gaussian treats the tolerance as 3 sigma; uniform spreads values evenly within it.
+    Gives nominal, mean, standard deviation, min/max, 5th/95th percentiles and, with
+    spec_min/spec_max, the yield. Up to 200 runs.
+    """
+    base = nl.parse(netlist)
+    tol = {k.lower(): float(v) for k, v in (tolerances or {"R": 0.05, "C": 0.10, "L": 0.10}).items()}
+    nominal_vals: dict[str, float] = {}
+    for el in base.elements:
+        t = tol.get(el.name.lower(), tol.get(el.kind))
+        if t is None or el.kind not in ("r", "c", "l"):
+            continue
+        try:
+            nominal_vals[el.name] = parse_value(el.rest[_value_index(el)])
+        except (ValueError, IndexError):
+            continue  # expressions such as {rval} are left alone
+    if not nominal_vals:
+        raise ValueError("no R/C/L element with a numeric value matches the tolerances")
+
+    def run_once(net: nl.Netlist) -> float | None:
+        result, _ = _run(net, analysis, None, check=False)
+        v = _measure_result(result.plot, signal, measurement, at, level).get("value")
+        return float(v) if isinstance(v, (int, float)) else None
+
+    nominal = run_once(base)
+    rng = random.Random(seed)
+    samples: list[float] = []
+    failed = 0
+    worst: list[tuple[float, dict[str, str]]] = []
+    for _ in range(max(1, min(runs, 200))):
+        net = copy.deepcopy(base)
+        picked: dict[str, str] = {}
+        for name, nom in nominal_vals.items():
+            t = tol.get(name.lower(), tol.get(name[0].lower(), 0.0))
+            if distribution == "uniform":
+                f = rng.uniform(-t, t)
+            else:
+                f = max(-t, min(t, rng.gauss(0.0, t / 3)))
+            el = net.element(name)
+            new = format_value(nom * (1 + f), 6)
+            el.rest[_value_index(el)] = new
+            picked[name] = new
+        try:
+            v = run_once(net)
+        except Exception:
+            v = None
+        if v is None:
+            failed += 1
+            continue
+        samples.append(v)
+        if nominal is not None:
+            worst.append((abs(v - nominal), {"result": format_value(v, 5), **picked}))
+    if not samples:
+        raise RuntimeError("every Monte Carlo run failed; check the measurement on a single simulate first")
+    samples.sort()
+    n = len(samples)
+    mean = sum(samples) / n
+    std = math.sqrt(sum((x - mean) ** 2 for x in samples) / (n - 1)) if n > 1 else 0.0
+
+    def pct(p: float) -> float:
+        k = (n - 1) * p
+        lo, hi = math.floor(k), math.ceil(k)
+        return samples[lo] + (samples[hi] - samples[lo]) * (k - lo)
+
+    out: dict[str, Any] = {
+        "signal": signal,
+        "measurement": measurement,
+        "runs": n,
+        "failed_runs": failed,
+        "varied": {k: tol.get(k.lower(), tol.get(k[0].lower())) for k in nominal_vals},
+        "distribution": distribution + (" (tolerance = 3 sigma)" if distribution == "gaussian" else ""),
+        "nominal": nominal,
+        "mean": mean,
+        "std": std,
+        "min": samples[0],
+        "max": samples[-1],
+        "p5": pct(0.05),
+        "p95": pct(0.95),
+        "spread_percent": (samples[-1] - samples[0]) / abs(nominal) * 100 if nominal else None,
+    }
+    if spec_min is not None or spec_max is not None:
+        ok = sum(1 for x in samples if (spec_min is None or x >= spec_min) and (spec_max is None or x <= spec_max))
+        out["yield_percent"] = ok / n * 100
+        out["spec"] = {"min": spec_min, "max": spec_max}
+    out["worst_cases"] = [w[1] for w in sorted(worst, key=lambda w: -w[0])[:3]]
+    return out
+
+
+@mcp.tool(structured_output=False)
+def plot(
+    result_id: str,
+    probes: list[str] | None = None,
+    title: str | None = None,
+    path: str | None = None,
+) -> list[Any]:
+    """Draw a stored result as an image: waveforms for tran/dc, a Bode plot (gain + phase,
+    with -3 dB markers) for ac. Optionally also saves it to path (.png or .svg).
+    Needs matplotlib (pip install 'multisim-spice-mcp[plot]')."""
+    from . import plotting
+
+    data = _get(result_id)
+    title = title or nl.parse(_results[result_id][2]).title or None
+    png = plotting.render(data, probes, title, "png")
+    out: list[Any] = []
+    if path:
+        p = Path(path).expanduser().resolve()
+        fmt = "svg" if p.suffix.lower() == ".svg" else "png"
+        if p.suffix.lower() not in (".png", ".svg"):
+            p = p.with_suffix(".png")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(png if fmt == "png" else plotting.render(data, probes, title, "svg"))
+        out.append(f"saved {p}")
+    out.append(Image(data=png, format="png"))
+    return out
 
 
 @mcp.tool()
@@ -303,7 +503,7 @@ def export_csv(result_id: str, path: str | None = None, probes: list[str] | None
     vectors = meas.select(plot, probes)
     buf = io.StringIO()
     w = csv.writer(buf)
-    if plot.plotname.lower().startswith("operating"):
+    if meas.is_single_point(plot):
         w.writerow(["signal", "value"])
         for v in vectors:
             w.writerow([v.name, v.values[0]])

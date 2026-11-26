@@ -230,10 +230,33 @@ def run(
         plots = parse_raw(raw_path.read_text(encoding="utf-8", errors="replace"))
     if not plots:
         raise SimulationError("could not read ngspice output", log=_tail(log))
-    for line in log.splitlines():
-        if re.search(r"\bwarning\b", line, re.I) and len(warnings) < 10:
-            warnings.append(line.strip())
-    return RunResult(analysis=card, plot=plots[-1], log=_tail(log), netlist=net, warnings=warnings)
+    plot = plots[-1]
+    errors = [ln.strip() for ln in log.splitlines() if re.match(r"^\s*(fatal )?error\b", ln, re.I)]
+    expected = _EXPECTED_PLOT.get(card.split()[0].lower())
+    if expected and not plot.plotname.lower().startswith(expected):
+        # ngspice wrote some other plot (e.g. "constants"): the analysis did not run.
+        raise SimulationError(
+            "ngspice did not run the analysis" + (f": {errors[0]}" if errors else ""),
+            log=_tail(log),
+            hints=_hints_for(log),
+        )
+    # ngspice sometimes adds a phantom "v(all)" vector; drop it unless "all" is a real node.
+    if "all" not in {n.lower() for n in net.nodes}:
+        plot.vectors = [v for v in plot.vectors if v.name.lower() != "v(all)"]
+    for line in errors + [ln.strip() for ln in log.splitlines() if re.search(r"\bwarning\b", ln, re.I)]:
+        if len(warnings) < 10 and line not in warnings:
+            warnings.append(line)
+    return RunResult(analysis=card, plot=plot, log=_tail(log), netlist=net, warnings=warnings)
+
+
+_EXPECTED_PLOT = {
+    "op": "operating point",
+    "dc": "dc transfer",
+    "ac": "ac analysis",
+    "tran": "transient",
+    "tf": "transfer function",
+    "noise": "integrated noise",
+}
 
 
 def _absolute_includes(net: Netlist, workdir: Path) -> Netlist:
